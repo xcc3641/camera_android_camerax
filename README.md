@@ -122,7 +122,12 @@ Measured on a Pixel 8 Pro (Android 17), `recording_start_ms` was 436–511 ms an
 did not improve on repeat presses. With `VideoCapture` bound from camera
 start-up it is 33–60 ms.
 
-**The patch** (one file, `lib/src/android_camera_camerax.dart`):
+Four commits sit on top of the pristine import, and all four have to survive an
+upgrade: one is the Dart shutter patch, the other three are Java fixes for a
+preview surface lifetime crash.
+
+**Patch 1 — shutter stall** (`9c8776c`, one file,
+`lib/src/android_camera_camerax.dart`):
 
 1. `createCameraWithSettings` binds `VideoCapture` instead of `ImageAnalysis` as
    the third use case, with a fallback to upstream's layout for LEGACY devices
@@ -134,8 +139,40 @@ start-up it is 33–60 ms.
 Point 3 matters: asking for four use cases makes CameraX re-solve the stream
 configuration and the preview/recording rotation comes back wrong.
 
-**Upstream status:** `main` still has all three behaviours. flutter/flutter#143049
-reports the same symptom and was closed without a root cause.
+**Patches 2–4 — preview surface lifetime** (`ed5e233`, `7fb39cd`, `8d6294a`).
+When the activity finishes or is killed with the preview open and Dart never
+reaches `releaseSurfaceProvider`, CameraX keeps feeding frames into a live
+`SurfaceProducer`. Once the engine has detached, Flutter schedules an engine
+frame per image and the main thread throws `FlutterJNI is not attached to
+native`, killing the app. The three commits, in order:
 
-**Upgrading:** replace everything with the new pub release on top of the
-pristine import commit, then re-apply the patch commit.
+1. `ed5e233` — `CameraAndroidCameraxPlugin.onDetachedFromEngine` calls
+   `releasePreviewSurfaces()`, which detaches every `Preview` from its producer
+   and releases it. `PreviewProxyApi.releaseAllSurfaceProducers` does the work.
+2. `7fb39cd` — a `requestSurface` posted before that release can still land
+   afterwards; it is now declined with `willNotProvideSurface()` instead of
+   building an ImageReader nobody closes.
+3. `8d6294a` — the producer is tracked in `surfaceProducers` *before* the
+   provider is handed to CameraX, otherwise the first request trips the check
+   added in `7fb39cd` and the preview never gets a surface.
+
+**Upstream status:** `main` still has the shutter behaviour. flutter/flutter#143049
+reports the same symptom and was closed without a root cause. The surface
+lifetime crash is ours to keep until it is reported upstream.
+
+**Upgrading:**
+
+1. Replace the tree with the new pub.dev release and commit it as
+   `Import camera_android_camerax <version> from pub.dev (pristine)`, the way
+   `9ce70c7` did for 0.7.6+1.
+2. `git cherry-pick 9c8776c ed5e233 7fb39cd 8d6294a` — all four, in that order.
+   The Java ones sit on `PreviewProxyApi`, `ProxyApiRegistrar` and
+   `CameraAndroidCameraxPlugin`, whose Pigeon-generated signatures move between
+   releases, so expect conflicts; resolve them keeping the behaviour described
+   above rather than dropping a commit.
+3. Bump `ref:` to the new commit in `Flutter/flutter_cococut/pubspec.yaml` and
+   `Flutter/flutter_cococut-mock/pubspec.yaml`, then `flutter pub get` and check
+   the new `resolved-ref` in `pubspec.lock`.
+4. On device: `recording_start_ms` should stay at 33–60 ms across repeated
+   presses, and opening the camera then finishing the activity must not raise
+   `FlutterJNI is not attached to native`.
