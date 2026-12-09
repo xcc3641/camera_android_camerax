@@ -56,11 +56,14 @@ public class PreviewTest {
                   .thenReturn(mock);
             })) {
       final Preview instance =
-          api.pigeon_defaultConstructor(mockResolutionSelector, targetResolution, targetFpsRange);
+          api.pigeon_defaultConstructor(
+              mockResolutionSelector, targetResolution, targetFpsRange, 1L);
 
       assertEquals(mockResolutionSelector, instance.getResolutionSelector());
       assertEquals(Surface.ROTATION_0, instance.getTargetRotation());
       assertEquals(1, mockCamera2InteropExtender.constructed().size());
+      verify(mockCamera2InteropExtender.constructed().get(0))
+          .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, 1);
     }
   }
 

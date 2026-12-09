@@ -94,6 +94,7 @@ class PigeonOverrides {
     ResolutionSelector? resolutionSelector,
     int? targetRotation,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   })?
   preview_new;
 
@@ -101,6 +102,7 @@ class PigeonOverrides {
   static VideoCapture Function({
     required VideoOutput videoOutput,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   })?
   videoCapture_withOutput;
 
@@ -3219,12 +3221,14 @@ class Preview extends UseCase {
     ResolutionSelector? resolutionSelector,
     int? targetRotation,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   }) {
     if (PigeonOverrides.preview_new != null) {
       return PigeonOverrides.preview_new!(
         resolutionSelector: resolutionSelector,
         targetRotation: targetRotation,
         targetFpsRange: targetFpsRange,
+        videoStabilizationMode: videoStabilizationMode,
       );
     }
     return Preview.pigeon_new(
@@ -3233,6 +3237,7 @@ class Preview extends UseCase {
       resolutionSelector: resolutionSelector,
       targetRotation: targetRotation,
       targetFpsRange: targetFpsRange,
+      videoStabilizationMode: videoStabilizationMode,
     );
   }
 
@@ -3243,6 +3248,7 @@ class Preview extends UseCase {
     this.resolutionSelector,
     int? targetRotation,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   }) : super.pigeon_detached() {
     final int pigeonVar_instanceIdentifier = pigeon_instanceManager.addDartCreatedInstance(this);
     final _PigeonInternalProxyApiBaseCodec pigeonChannelCodec = _pigeonVar_codecPreview;
@@ -3259,6 +3265,7 @@ class Preview extends UseCase {
       resolutionSelector,
       targetRotation,
       targetFpsRange,
+      videoStabilizationMode,
     ]);
     () async {
       final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
@@ -3461,11 +3468,13 @@ class VideoCapture extends UseCase {
     PigeonInstanceManager? pigeon_instanceManager,
     required VideoOutput videoOutput,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   }) {
     if (PigeonOverrides.videoCapture_withOutput != null) {
       return PigeonOverrides.videoCapture_withOutput!(
         videoOutput: videoOutput,
         targetFpsRange: targetFpsRange,
+        videoStabilizationMode: videoStabilizationMode,
       );
     }
     return VideoCapture.pigeon_withOutput(
@@ -3473,6 +3482,7 @@ class VideoCapture extends UseCase {
       pigeon_instanceManager: pigeon_instanceManager,
       videoOutput: videoOutput,
       targetFpsRange: targetFpsRange,
+      videoStabilizationMode: videoStabilizationMode,
     );
   }
 
@@ -3483,6 +3493,7 @@ class VideoCapture extends UseCase {
     super.pigeon_instanceManager,
     required VideoOutput videoOutput,
     CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
   }) : super.pigeon_detached() {
     final int pigeonVar_instanceIdentifier = pigeon_instanceManager.addDartCreatedInstance(this);
     final _PigeonInternalProxyApiBaseCodec pigeonChannelCodec = _pigeonVar_codecVideoCapture;
@@ -3498,6 +3509,7 @@ class VideoCapture extends UseCase {
       pigeonVar_instanceIdentifier,
       videoOutput,
       targetFpsRange,
+      videoStabilizationMode,
     ]);
     () async {
       final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;

@@ -41,9 +41,11 @@ public class VideoCaptureTest {
                       CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, targetFpsRange))
                   .thenReturn(mock);
             })) {
-      final VideoCapture videoCapture = api.withOutput(videoOutput, targetFpsRange);
+      final VideoCapture videoCapture = api.withOutput(videoOutput, targetFpsRange, 1L);
 
       assertEquals(1, mockCamera2InteropExtender.constructed().size());
+      verify(mockCamera2InteropExtender.constructed().get(0))
+          .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, 1);
       assertEquals(videoOutput, videoCapture.getOutput());
     }
   }

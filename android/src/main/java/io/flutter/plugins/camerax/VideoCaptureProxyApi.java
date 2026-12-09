@@ -30,14 +30,23 @@ class VideoCaptureProxyApi extends PigeonApiVideoCapture {
   @NonNull
   @Override
   public VideoCapture<?> withOutput(
-      @NonNull VideoOutput videoOutput, @Nullable Range<?> targetFpsRange) {
+      @NonNull VideoOutput videoOutput,
+      @Nullable Range<?> targetFpsRange,
+      @Nullable Long videoStabilizationMode) {
     VideoCapture.Builder<VideoOutput> builder = new VideoCapture.Builder<>(videoOutput);
 
-    if (targetFpsRange != null) {
-      Camera2Interop.Extender<VideoCapture<VideoOutput>> extender =
+    if (targetFpsRange != null || videoStabilizationMode != null) {
+      final Camera2Interop.Extender<VideoCapture<VideoOutput>> extender =
           new Camera2Interop.Extender<>(builder);
-      extender.setCaptureRequestOption(
-          CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
+      if (targetFpsRange != null) {
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
+      }
+      // CocoCut patch: see PreviewProxyApi.pigeon_defaultConstructor.
+      if (videoStabilizationMode != null) {
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, videoStabilizationMode.intValue());
+      }
     }
 
     return builder.build();

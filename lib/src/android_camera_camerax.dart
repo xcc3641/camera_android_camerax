@@ -285,6 +285,30 @@ class AndroidCameraCameraX extends CameraPlatform {
   /// A map to associate a [CameraInfo] with its camera name.
   final Map<String, CameraInfo> _savedCameras = <String, CameraInfo>{};
 
+  /// The [Camera2CameraInfo] built for each camera by [availableCameras],
+  /// reused to read characteristics without another round trip.
+  final Map<String, Camera2CameraInfo> _savedCamera2Infos = <String, Camera2CameraInfo>{};
+
+  /// The name of the camera in use.
+  String? _cameraName;
+
+  /// Supported video stabilization modes per camera name.
+  final Map<String, Map<VideoStabilizationMode, int>> _stabilizationModesByCamera =
+      <String, Map<VideoStabilizationMode, int>>{};
+
+  /// The last `CONTROL_VIDEO_STABILIZATION_MODE` requested per camera name,
+  /// built into that camera's next session.
+  final Map<String, int> _requestedStabilizationByCamera = <String, int>{};
+
+  /// The `CONTROL_VIDEO_STABILIZATION_MODE` pushed through
+  /// [Camera2CameraControl] per camera name. CameraX keeps those options per
+  /// camera across rebinds and lets them override the use case builders.
+  final Map<String, int> _pushedStabilizationByCamera = <String, int>{};
+
+  /// The `CONTROL_VIDEO_STABILIZATION_MODE` set on the builders of the current
+  /// [preview] and [videoCapture], if any.
+  int? _sessionStabilizationControlMode;
+
   /// The preset resolution selector for the camera.
   ResolutionSelector? _presetResolutionSelector;
 
@@ -327,9 +351,11 @@ class AndroidCameraCameraX extends CameraPlatform {
       }
 
       cameraSensorOrientation = cameraInfo.sensorRotationDegrees;
-      cameraName = await Camera2CameraInfo.from(cameraInfo: cameraInfo).getCameraId();
+      final camera2CameraInfo = Camera2CameraInfo.from(cameraInfo: cameraInfo);
+      cameraName = await camera2CameraInfo.getCameraId();
 
       _savedCameras[cameraName] = cameraInfo;
+      _savedCamera2Infos[cameraName] = camera2CameraInfo;
 
       cameraDescriptions.add(
         CameraDescription(
@@ -365,7 +391,8 @@ class AndroidCameraCameraX extends CameraPlatform {
   ///
   /// The specified `mediaSettings.resolutionPreset` is the target resolution
   /// that CameraX will attempt to select for the [UseCase]s constructed in this
-  /// method ([preview], [imageCapture], [imageAnalysis], [videoCapture]). If
+  /// method ([preview], [videoCapture]) and later on demand ([imageCapture],
+  /// [imageAnalysis]). If
   /// unavailable, a fallback behavior of targeting the next highest resolution
   /// will be attempted. See https://developer.android.com/media/camera/camerax/configuration#specify-resolution.
   ///
@@ -394,6 +421,7 @@ class AndroidCameraCameraX extends CameraPlatform {
     );
     cameraIsFrontFacing = cameraSelectorLensDirection == LensFacing.front;
     cameraSelector = CameraSelector(cameraInfoForFilter: chosenCameraInfo);
+    _cameraName = cameraDescription.name;
     // Start listening for device orientation changes preceding camera creation.
     unawaited(deviceOrientationManager.startListeningForDeviceOrientationChange());
     // Determine ResolutionSelector and QualitySelector based on
@@ -413,28 +441,36 @@ class AndroidCameraCameraX extends CameraPlatform {
     processCameraProvider ??= await ProcessCameraProvider.getInstance();
     unawaited(processCameraProvider!.unbindAll());
 
+    // CocoCut patch: stabilization goes on the Preview and VideoCapture
+    // builders so the session is created with it. Changing it afterwards via
+    // Camera2CameraControl makes Samsung/Qualcomm HALs reconfigure the session.
+    _sessionStabilizationControlMode = await _sessionStabilizationFor(
+      cameraDescription.name,
+      chosenCameraInfo,
+    );
+
     // Configure Preview instance.
     preview = Preview(
       resolutionSelector: _presetResolutionSelector,
       targetFpsRange: _targetFpsRange,
+      videoStabilizationMode: _sessionStabilizationControlMode,
     );
     _flutterSurfaceTextureId = await preview!.setSurfaceProvider(systemServicesManager);
 
-    // Configure ImageCapture instance.
-    imageCapture = ImageCapture(
-      resolutionSelector: _presetResolutionSelector,
-      /* use CameraX default target rotation */ targetRotation: await deviceOrientationManager
-          .getDefaultDisplayRotation(),
-      jpegQuality: _jpegQuality,
-      zeroShutterLagEnabled: _zeroShutterLagEnabled,
-    );
+    // CocoCut patch: ImageCapture is created and bound on the first
+    // takePicture, so the start-up session only carries Preview + VideoCapture.
+    imageCapture = null;
 
     // Configure VideoCapture and Recorder instances.
     recorder = Recorder(
       qualitySelector: presetQualitySelector,
       targetVideoEncodingBitRate: mediaSettings?.videoBitrate,
     );
-    videoCapture = VideoCapture.withOutput(videoOutput: recorder!, targetFpsRange: _targetFpsRange);
+    videoCapture = VideoCapture.withOutput(
+      videoOutput: recorder!,
+      targetFpsRange: _targetFpsRange,
+      videoStabilizationMode: _sessionStabilizationControlMode,
+    );
 
     // Retrieve info required for correcting the rotation of the camera preview
     // if necessary.
@@ -453,8 +489,8 @@ class AndroidCameraCameraX extends CameraPlatform {
   /// Specifically, this method:
   ///  * Configures the [ImageAnalysis] instance according to the specified
   ///   [imageFormatGroup]
-  ///  * Binds the configured [Preview], [ImageCapture], and [ImageAnalysis]
-  ///    instances to the [ProcessCameraProvider] instance.
+  ///  * Binds the configured [Preview] and [VideoCapture] instances to the
+  ///    [ProcessCameraProvider] instance.
   ///  * Retrieves information about the camera and sends a [CameraInitializedEvent].
   ///
   /// [imageFormatGroup] is used to specify the image format used for image
@@ -491,23 +527,21 @@ class AndroidCameraCameraX extends CameraPlatform {
     // session and the preview visibly stalls. Binding it here — and skipping
     // the unbind at stop — moves that cost to camera start-up.
     //
-    // The third slot is VideoCapture instead of ImageAnalysis: CameraX only
-    // guarantees three concurrent use cases, and Preview + ImageCapture +
-    // VideoCapture is the documented combination. ImageAnalysis still binds on
-    // demand in _configureImageAnalysis, which now swaps VideoCapture out.
+    // ImageCapture is not bound here: it adds a JPEG stream the session has
+    // to configure and CocoCut never takes pictures. takePicture binds it on
+    // first use, making Preview + VideoCapture + ImageCapture, the documented
+    // trio. ImageAnalysis binds on demand in _configureImageAnalysis, which
+    // swaps VideoCapture out so CameraX never gets four use cases.
     //
-    // LEGACY-level devices do not support that trio at all, so fall back to
-    // upstream's layout rather than failing to open the camera.
+    // If the device refuses Preview + VideoCapture, open with Preview alone
+    // rather than failing; startVideoCapturing binds VideoCapture as upstream.
     try {
-      camera = await processCameraProvider!.bindToLifecycle(
-        cameraSelector!,
-        <UseCase>[preview!, imageCapture!, videoCapture!],
-      );
+      camera = await processCameraProvider!.bindToLifecycle(cameraSelector!, <UseCase>[
+        preview!,
+        videoCapture!,
+      ]);
     } catch (_) {
-      camera = await processCameraProvider!.bindToLifecycle(
-        cameraSelector!,
-        <UseCase>[preview!, imageCapture!, imageAnalysis!],
-      );
+      camera = await processCameraProvider!.bindToLifecycle(cameraSelector!, <UseCase>[preview!]);
     }
     await _updateCameraInfoAndLiveCameraState(_flutterSurfaceTextureId);
     previewInitiallyBound = true;
@@ -607,9 +641,10 @@ class AndroidCameraCameraX extends CameraPlatform {
     _lockedCaptureOrientation = targetLockedRotation;
 
     // Update UseCases to use target device orientation.
-    await imageCapture!.setTargetRotation(targetLockedRotation);
-    await imageAnalysis!.setTargetRotation(targetLockedRotation);
-    await videoCapture!.setTargetRotation(targetLockedRotation);
+    // Use cases not created yet pick up [_lockedCaptureOrientation] when they are.
+    await imageCapture?.setTargetRotation(targetLockedRotation);
+    await imageAnalysis?.setTargetRotation(targetLockedRotation);
+    await videoCapture?.setTargetRotation(targetLockedRotation);
   }
 
   /// Unlocks the capture orientation of camera with ID [cameraId].
@@ -912,6 +947,19 @@ class AndroidCameraCameraX extends CameraPlatform {
       throw ArgumentError('Unavailable video stabilization mode.', 'mode');
     }
 
+    // CocoCut patch: the session was usually built with this mode already
+    // (see createCameraWithSettings); pushing it again would only make the HAL
+    // reconfigure. Push only when what the camera runs differs.
+    final String? cameraName = _cameraName;
+    if (cameraName != null) {
+      _requestedStabilizationByCamera[cameraName] = controlMode;
+    }
+    final int? appliedMode =
+        _pushedStabilizationByCamera[cameraName] ?? _sessionStabilizationControlMode;
+    if (appliedMode == controlMode) {
+      return;
+    }
+
     final captureRequestOptions = CaptureRequestOptions(
       options: <CaptureRequestKey, Object?>{
         CaptureRequest.controlVideoStabilizationMode: controlMode,
@@ -920,6 +968,26 @@ class AndroidCameraCameraX extends CameraPlatform {
 
     final camera2Control = Camera2CameraControl.from(cameraControl: cameraControl);
     await camera2Control.addCaptureRequestOptions(captureRequestOptions);
+    if (cameraName != null) {
+      _pushedStabilizationByCamera[cameraName] = controlMode;
+    }
+  }
+
+  /// The `CONTROL_VIDEO_STABILIZATION_MODE` to build a session for
+  /// [cameraName] with: the last one requested for that camera, else ON, else
+  /// OFF, else none when the characteristics cannot be read.
+  Future<int?> _sessionStabilizationFor(String cameraName, CameraInfo? cameraInfo) async {
+    final Map<VideoStabilizationMode, int> modes;
+    try {
+      modes = await _stabilizationModesFor(cameraName, cameraInfo);
+    } catch (_) {
+      // Never fail opening the camera over this; setVideoStabilizationMode
+      // falls back to pushing the mode after binding.
+      return null;
+    }
+    return _requestedStabilizationByCamera[cameraName] ??
+        modes[VideoStabilizationMode.level1] ??
+        modes[VideoStabilizationMode.off];
   }
 
   /// Gets a map of video stabilization control modes that are supported for the
@@ -930,8 +998,25 @@ class AndroidCameraCameraX extends CameraPlatform {
     if (cameraInfo == null) {
       return <VideoStabilizationMode, int>{};
     }
+    return _stabilizationModesFor(_cameraName, cameraInfo!);
+  }
 
-    final camera2CameraInfo = Camera2CameraInfo.from(cameraInfo: cameraInfo!);
+  /// Reads the supported stabilization modes of [cameraName] once and caches
+  /// them; `camera` asks for them on every setVideoStabilizationMode call.
+  Future<Map<VideoStabilizationMode, int>> _stabilizationModesFor(
+    String? cameraName,
+    CameraInfo? cameraInfo,
+  ) async {
+    final Map<VideoStabilizationMode, int>? cached = _stabilizationModesByCamera[cameraName];
+    if (cached != null) {
+      return cached;
+    }
+    final Camera2CameraInfo? camera2CameraInfo =
+        _savedCamera2Infos[cameraName] ??
+        (cameraInfo == null ? null : Camera2CameraInfo.from(cameraInfo: cameraInfo));
+    if (camera2CameraInfo == null) {
+      return <VideoStabilizationMode, int>{};
+    }
 
     final List<int> controlModes =
         await camera2CameraInfo.getCameraCharacteristic(
@@ -950,6 +1035,9 @@ class AndroidCameraCameraX extends CameraPlatform {
           VideoStabilizationMode.level1: 1,
     };
 
+    if (cameraName != null) {
+      _stabilizationModesByCamera[cameraName] = modes;
+    }
     return modes;
   }
 
@@ -985,17 +1073,20 @@ class AndroidCameraCameraX extends CameraPlatform {
     );
     cameraIsFrontFacing = cameraSelectorLensDirection == LensFacing.front;
     cameraSelector = CameraSelector(cameraInfoForFilter: chosenCameraInfo);
+    _cameraName = description.name;
 
     // Unbind all use cases and rebind to new CameraSelector
     final useCases = <UseCase>[videoCapture!];
     if (!_previewIsPaused) {
       useCases.add(preview!);
     }
-    if (imageCapture != null && await processCameraProvider!.isBound(imageCapture!)) {
-      useCases.add(imageCapture!);
+    final ImageCapture? capture = imageCapture;
+    if (capture != null && await processCameraProvider!.isBound(capture)) {
+      useCases.add(capture);
     }
-    if (imageAnalysis != null && await processCameraProvider!.isBound(imageAnalysis!)) {
-      useCases.add(imageAnalysis!);
+    final ImageAnalysis? analysis = imageAnalysis;
+    if (analysis != null && await processCameraProvider!.isBound(analysis)) {
+      useCases.add(analysis);
     }
     await processCameraProvider?.unbindAll();
     camera = await processCameraProvider?.bindToLifecycle(cameraSelector!, useCases);
@@ -1049,25 +1140,24 @@ class AndroidCameraCameraX extends CameraPlatform {
   /// Captures an image using the camera with ID [cameraId] and returns the file where it was saved.
   @override
   Future<XFile> takePicture(int cameraId) async {
-    await _bindUseCaseToLifecycle(imageCapture!, cameraId);
+    final ImageCapture capture = imageCapture ??= _newImageCapture();
+    await _bindUseCaseToLifecycle(capture, cameraId);
     // Set flash mode.
     if (_currentFlashMode != null) {
-      await imageCapture!.setFlashMode(_currentFlashMode!);
+      await capture.setFlashMode(_currentFlashMode!);
     } else if (torchEnabled) {
       // Ensure any previously set flash modes are unset when torch mode has
       // been enabled.
-      await imageCapture!.setFlashMode(CameraXFlashMode.off);
+      await capture.setFlashMode(CameraXFlashMode.off);
     }
 
     // Set target rotation to the current default CameraX rotation if
     // the capture orientation is not locked.
     if (!captureOrientationLocked) {
-      await imageCapture!.setTargetRotation(
-        await deviceOrientationManager.getDefaultDisplayRotation(),
-      );
+      await capture.setTargetRotation(await deviceOrientationManager.getDefaultDisplayRotation());
     }
 
-    final String picturePath = await imageCapture!.takePicture(systemServicesManager);
+    final String picturePath = await capture.takePicture(systemServicesManager);
     return XFile(picturePath);
   }
 
@@ -1156,27 +1246,29 @@ class AndroidCameraCameraX extends CameraPlatform {
   /// them requires unbinding and recreating the whole use case. The next
   /// call to [takePicture] will bind the new instance automatically.
   ///
-  /// If no camera has been created yet, this only updates the requested
-  /// settings; [createCamera] applies them when the camera is created.
+  /// If [imageCapture] has not been created yet, this only updates the
+  /// requested settings; [takePicture] applies them when it creates one.
   Future<void> _recreateImageCapture() async {
-    if (imageCapture == null) {
+    final ImageCapture? current = imageCapture;
+    if (current == null) {
       return;
     }
 
     // Unbind the current ImageCapture if it exists and is bound.
-    await _unbindUseCaseFromLifecycle(imageCapture!);
+    await _unbindUseCaseFromLifecycle(current);
 
-    // Recreate ImageCapture with the requested settings.
-    // Preserve locked orientation if set, otherwise use default display rotation.
-    final int targetRotation =
-        _lockedCaptureOrientation ?? await deviceOrientationManager.getDefaultDisplayRotation();
-    imageCapture = ImageCapture(
-      resolutionSelector: _presetResolutionSelector,
-      targetRotation: targetRotation,
-      jpegQuality: _jpegQuality,
-      zeroShutterLagEnabled: _zeroShutterLagEnabled,
-    );
+    imageCapture = _newImageCapture();
   }
+
+  /// Creates [imageCapture] from the requested settings. A locked capture
+  /// orientation carries over; otherwise CameraX defaults to the display
+  /// rotation, and [takePicture] sets it again before every capture.
+  ImageCapture _newImageCapture() => ImageCapture(
+    resolutionSelector: _presetResolutionSelector,
+    targetRotation: _lockedCaptureOrientation,
+    jpegQuality: _jpegQuality,
+    zeroShutterLagEnabled: _zeroShutterLagEnabled,
+  );
 
   /// Prepare the capture session for video recording.
   ///
@@ -1229,7 +1321,10 @@ class AndroidCameraCameraX extends CameraPlatform {
       // For potential performance improvements, unbind imageAnalysis if not in use.
       // See https://developer.android.com/media/camera/camerax/architecture#combine-use-cases
       // for details.
-      await _unbindUseCaseFromLifecycle(imageAnalysis!);
+      final ImageAnalysis? analysis = imageAnalysis;
+      if (analysis != null) {
+        await _unbindUseCaseFromLifecycle(analysis);
+      }
     }
 
     await _bindUseCaseToLifecycle(videoCapture!, options.cameraId);
@@ -1418,15 +1513,21 @@ class AndroidCameraCameraX extends CameraPlatform {
     // this the bind asks CameraX for four concurrent use cases, which it does
     // not guarantee — in practice the stream config is re-solved and the
     // preview/recording rotation comes back wrong.
-    await _unbindUseCaseFromLifecycle(videoCapture!);
-    await _bindUseCaseToLifecycle(imageAnalysis!, cameraId);
+    final ImageAnalysis? analysis = imageAnalysis;
+    if (analysis == null) {
+      // initializeCamera has not run, so there is no camera to stream from.
+      return;
+    }
+    final VideoCapture? video = videoCapture;
+    if (video != null) {
+      await _unbindUseCaseFromLifecycle(video);
+    }
+    await _bindUseCaseToLifecycle(analysis, cameraId);
 
     // Set target rotation to default CameraX rotation only if capture
     // orientation not locked.
     if (!captureOrientationLocked && shouldSetDefaultRotation) {
-      await imageAnalysis!.setTargetRotation(
-        await deviceOrientationManager.getDefaultDisplayRotation(),
-      );
+      await analysis.setTargetRotation(await deviceOrientationManager.getDefaultDisplayRotation());
     }
 
     // Create and set Analyzer that can read image data for image streaming.
@@ -1497,7 +1598,7 @@ class AndroidCameraCameraX extends CameraPlatform {
       await imageProxy.close();
     }
 
-    await imageAnalysis!.setAnalyzer(Analyzer(analyze: (_, ImageProxy image) => analyze(image)));
+    await analysis.setAnalyzer(Analyzer(analyze: (_, ImageProxy image) => analyze(image)));
   }
 
   /// Unbinds [useCase] from camera lifecycle controlled by the
@@ -1519,7 +1620,7 @@ class AndroidCameraCameraX extends CameraPlatform {
   /// Removes the previously set analyzer on the [imageAnalysis] instance, since
   /// image information should no longer be streamed.
   FutureOr<void> _onFrameStreamCancel() async {
-    await imageAnalysis!.clearAnalyzer();
+    await imageAnalysis?.clearAnalyzer();
   }
 
   /// Converts [ImageFormatGroup]s to Android ImageAnalysis output format constants.

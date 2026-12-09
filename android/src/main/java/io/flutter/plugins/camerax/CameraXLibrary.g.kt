@@ -3431,7 +3431,8 @@ abstract class PigeonApiPreview(open val pigeonRegistrar: CameraXLibraryPigeonPr
   abstract fun pigeon_defaultConstructor(
       resolutionSelector: androidx.camera.core.resolutionselector.ResolutionSelector?,
       targetRotation: Long?,
-      targetFpsRange: android.util.Range<*>?
+      targetFpsRange: android.util.Range<*>?,
+      videoStabilizationMode: Long?
   ): androidx.camera.core.Preview
 
   abstract fun resolutionSelector(
@@ -3488,11 +3489,15 @@ abstract class PigeonApiPreview(open val pigeonRegistrar: CameraXLibraryPigeonPr
                 args[1] as androidx.camera.core.resolutionselector.ResolutionSelector?
             val targetRotationArg = args[2] as Long?
             val targetFpsRangeArg = args[3] as android.util.Range<*>?
+            val videoStabilizationModeArg = args[4] as Long?
             val wrapped: List<Any?> =
                 try {
                   api.pigeonRegistrar.instanceManager.addDartCreatedInstance(
                       api.pigeon_defaultConstructor(
-                          resolutionSelectorArg, targetRotationArg, targetFpsRangeArg),
+                          resolutionSelectorArg,
+                          targetRotationArg,
+                          targetFpsRangeArg,
+                          videoStabilizationModeArg),
                       pigeon_identifierArg)
                   listOf(null)
                 } catch (exception: Throwable) {
@@ -3674,7 +3679,8 @@ abstract class PigeonApiVideoCapture(
   /** Create a `VideoCapture` associated with the given `VideoOutput`. */
   abstract fun withOutput(
       videoOutput: androidx.camera.video.VideoOutput,
-      targetFpsRange: android.util.Range<*>?
+      targetFpsRange: android.util.Range<*>?,
+      videoStabilizationMode: Long?
   ): androidx.camera.video.VideoCapture<*>
 
   /** Gets the VideoOutput associated with this VideoCapture. */
@@ -3704,10 +3710,12 @@ abstract class PigeonApiVideoCapture(
             val pigeon_identifierArg = args[0] as Long
             val videoOutputArg = args[1] as androidx.camera.video.VideoOutput
             val targetFpsRangeArg = args[2] as android.util.Range<*>?
+            val videoStabilizationModeArg = args[3] as Long?
             val wrapped: List<Any?> =
                 try {
                   api.pigeonRegistrar.instanceManager.addDartCreatedInstance(
-                      api.withOutput(videoOutputArg, targetFpsRangeArg), pigeon_identifierArg)
+                      api.withOutput(videoOutputArg, targetFpsRangeArg, videoStabilizationModeArg),
+                      pigeon_identifierArg)
                   listOf(null)
                 } catch (exception: Throwable) {
                   CameraXLibraryPigeonUtils.wrapError(exception)

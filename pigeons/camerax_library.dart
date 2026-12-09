@@ -423,7 +423,9 @@ abstract class DeviceOrientationManager {
 /// See https://developer.android.com/reference/kotlin/androidx/camera/core/Preview.
 @ProxyApi(kotlinOptions: KotlinProxyApiOptions(fullClassName: 'androidx.camera.core.Preview'))
 abstract class Preview extends UseCase {
-  Preview(int? targetRotation, CameraIntegerRange? targetFpsRange);
+  /// `videoStabilizationMode` is a `CONTROL_VIDEO_STABILIZATION_MODE` value
+  /// set on the builder, so the session is created with it.
+  Preview(int? targetRotation, CameraIntegerRange? targetFpsRange, int? videoStabilizationMode);
 
   late final ResolutionSelector? resolutionSelector;
 
@@ -460,7 +462,14 @@ abstract class Preview extends UseCase {
 )
 abstract class VideoCapture extends UseCase {
   /// Create a `VideoCapture` associated with the given `VideoOutput`.
-  VideoCapture.withOutput(VideoOutput videoOutput, CameraIntegerRange? targetFpsRange);
+  ///
+  /// `videoStabilizationMode` is a `CONTROL_VIDEO_STABILIZATION_MODE` value
+  /// set on the builder, so the session is created with it.
+  VideoCapture.withOutput(
+    VideoOutput videoOutput,
+    CameraIntegerRange? targetFpsRange,
+    int? videoStabilizationMode,
+  );
 
   /// Gets the VideoOutput associated with this VideoCapture.
   VideoOutput getOutput();

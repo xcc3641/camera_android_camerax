@@ -48,7 +48,8 @@ class PreviewProxyApi extends PigeonApiPreview {
   public Preview pigeon_defaultConstructor(
       @Nullable ResolutionSelector resolutionSelector,
       @Nullable Long targetRotation,
-      @Nullable Range<?> targetFpsRange) {
+      @Nullable Range<?> targetFpsRange,
+      @Nullable Long videoStabilizationMode) {
     final Preview.Builder builder = new Preview.Builder();
     if (targetRotation != null) {
       builder.setTargetRotation(targetRotation.intValue());
@@ -57,10 +58,17 @@ class PreviewProxyApi extends PigeonApiPreview {
       builder.setResolutionSelector(resolutionSelector);
     }
 
-    if (targetFpsRange != null) {
-      Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
-      extender.setCaptureRequestOption(
-          CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
+    if (targetFpsRange != null || videoStabilizationMode != null) {
+      final Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
+      if (targetFpsRange != null) {
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
+      }
+      // CocoCut patch: in the session from the start, so no later request change reconfigures it.
+      if (videoStabilizationMode != null) {
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, videoStabilizationMode.intValue());
+      }
     }
 
     return builder.build();
