@@ -122,9 +122,9 @@ Measured on a Pixel 8 Pro (Android 17), `recording_start_ms` was 436–511 ms an
 did not improve on repeat presses. With `VideoCapture` bound from camera
 start-up it is 33–60 ms.
 
-Four commits sit on top of the pristine import, and all four have to survive an
-upgrade: one is the Dart shutter patch, the other three are Java fixes for a
-preview surface lifetime crash.
+Five commits sit on top of the pristine import, and all five have to survive an
+upgrade: one is the Dart shutter patch, three are Java fixes for a preview
+surface lifetime crash, and one slims what camera start-up asks of the HAL.
 
 **Patch 1 — shutter stall** (`9c8776c`, one file,
 `lib/src/android_camera_camerax.dart`):
@@ -156,6 +156,41 @@ native`, killing the app. The three commits, in order:
    provider is handed to CameraX, otherwise the first request trips the check
    added in `7fb39cd` and the preview never gets a surface.
 
+**Patch 5 — faster camera start** (`616afa0`; `lib/src/android_camera_camerax.dart`,
+`PreviewProxyApi`, `VideoCaptureProxyApi`, `pigeons/camerax_library.dart` and both
+generated files). Aimed at a `capture_ready` median of 1 s or less on a Galaxy
+S25 Ultra: start-up configured a heavier session than CocoCut needs, then
+reconfigured it right after for stabilization.
+
+1. `initializeCamera` binds Preview + VideoCapture only. `ImageCapture` (a JPEG
+   stream CocoCut never uses) is created and bound on the first `takePicture`,
+   which makes the documented Preview + VideoCapture + ImageCapture trio. This
+   replaces patch 1's start-up layout; the fallback is Preview alone.
+   `lockCaptureOrientation` and the streaming paths no longer force-unwrap
+   `imageCapture` / `imageAnalysis`; a use case created later picks up the
+   locked rotation.
+2. Video stabilization is set on the Preview and VideoCapture builders through
+   `Camera2Interop.Extender` (new `videoStabilizationMode` constructor
+   argument), so the session is created with it. Before, `camera` applied it
+   after binding with `Camera2CameraControl.addCaptureRequestOptions`, and
+   Samsung/Qualcomm HALs reconfigure the session for that key. The builder value
+   is the last mode requested for that camera, else ON, else OFF.
+   `setVideoStabilizationMode` only pushes through `Camera2CameraControl` when
+   the camera runs something else. In CameraX 1.6.2 those options merge last
+   with `ALWAYS_OVERRIDE` and live per camera across rebinds, so the plugin
+   remembers what it pushed per camera. CocoCut's four levels end where they
+   did: off → OFF; standard, cinematic and cinematic extended → ON (the plugin
+   only maps OFF and ON).
+3. The supported stabilization modes are read once per camera, reusing the
+   `Camera2CameraInfo` from `availableCameras` (`camera` asks for them twice
+   per `setVideoStabilizationMode`), and ImageCapture's
+   `getDefaultDisplayRotation` call at start-up went with it.
+
+What still pays: the first camera of a process for someone who picked "off"
+is built with ON and switched once, as before. `setDescriptionWhileRecording`
+carries the old camera's builder value to the new one. The Pigeon outputs were
+edited by hand; regenerating outside flutter/packages reformats ~8k lines.
+
 **Upstream status:** `main` still has the shutter behaviour. flutter/flutter#143049
 reports the same symptom and was closed without a root cause. The surface
 lifetime crash is ours to keep until it is reported upstream.
@@ -165,14 +200,17 @@ lifetime crash is ours to keep until it is reported upstream.
 1. Replace the tree with the new pub.dev release and commit it as
    `Import camera_android_camerax <version> from pub.dev (pristine)`, the way
    `9ce70c7` did for 0.7.6+1.
-2. `git cherry-pick 9c8776c ed5e233 7fb39cd 8d6294a` — all four, in that order.
-   The Java ones sit on `PreviewProxyApi`, `ProxyApiRegistrar` and
+2. `git cherry-pick 9c8776c ed5e233 7fb39cd 8d6294a 616afa0` — all five, in
+   that order. The Java ones sit on `PreviewProxyApi`, `ProxyApiRegistrar` and
    `CameraAndroidCameraxPlugin`, whose Pigeon-generated signatures move between
    releases, so expect conflicts; resolve them keeping the behaviour described
-   above rather than dropping a commit.
+   above rather than dropping a commit. For `616afa0`, re-add the
+   `videoStabilizationMode` arguments in `pigeons/camerax_library.dart` and run
+   `dart run pigeon --input pigeons/camerax_library.dart`.
 3. Bump `ref:` to the new commit in `Flutter/flutter_cococut/pubspec.yaml` and
    `Flutter/flutter_cococut-mock/pubspec.yaml`, then `flutter pub get` and check
    the new `resolved-ref` in `pubspec.lock`.
 4. On device: `recording_start_ms` should stay at 33–60 ms across repeated
    presses, and opening the camera then finishing the activity must not raise
-   `FlutterJNI is not attached to native`.
+   `FlutterJNI is not attached to native`. Each stabilization level should
+   match the previous build, and `capture_ready` should not regress.
