@@ -398,6 +398,10 @@ class AndroidCameraCameraX extends CameraPlatform {
     CameraDescription cameraDescription,
     MediaSettings? mediaSettings,
   ) async {
+    // CocoCut patch: read before the first await, so a camera created right
+    // after this one cannot swap the mode under it.
+    final VideoStabilizationMode stabilization =
+        videoStabilizationForNextSession ?? VideoStabilizationMode.level1;
     enableRecordingAudio = mediaSettings?.enableAudio ?? false;
     final CameraPermissionsError? error = await systemServicesManager.requestCameraPermissions(
       enableRecordingAudio,
@@ -442,6 +446,7 @@ class AndroidCameraCameraX extends CameraPlatform {
     final int? sessionStabilization = await _sessionStabilizationFor(
       cameraDescription.name,
       chosenCameraInfo,
+      stabilization,
     );
 
     // Configure Preview instance.
@@ -949,12 +954,14 @@ class AndroidCameraCameraX extends CameraPlatform {
   }
 
   /// The `CONTROL_VIDEO_STABILIZATION_MODE` to build a session for
-  /// [cameraName] with: [videoStabilizationForNextSession] or its best
-  /// supported fallback. OFF is always valid; the others give none when the
+  /// [cameraName] with: [wanted] or its best supported fallback. OFF is always valid; the others give none when the
   /// characteristics cannot be read.
-  Future<int?> _sessionStabilizationFor(String cameraName, CameraInfo? cameraInfo) async {
-    VideoStabilizationMode? mode =
-        videoStabilizationForNextSession ?? VideoStabilizationMode.level1;
+  Future<int?> _sessionStabilizationFor(
+    String cameraName,
+    CameraInfo? cameraInfo,
+    VideoStabilizationMode wanted,
+  ) async {
+    VideoStabilizationMode? mode = wanted;
     if (mode == VideoStabilizationMode.off) {
       return 0;
     }

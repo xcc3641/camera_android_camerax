@@ -4467,6 +4467,17 @@ void main() {
       verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
     });
 
+    test('takes the mode set when createCamera is called', () async {
+      camera.videoStabilizationForNextSession = VideoStabilizationMode.off;
+      final Future<void> first = openCamera();
+      camera.videoStabilizationForNextSession = VideoStabilizationMode.level1;
+      await first;
+      await openCamera();
+
+      expect(previewModes, <int?>[0, 1]);
+      expect(videoCaptureModes, <int?>[0, 1]);
+    });
+
     test('builds OFF even when the supported modes cannot be read', () async {
       when(mockCamera2CameraInfo.getCameraCharacteristic(any)).thenThrow(Exception('no'));
       camera.videoStabilizationForNextSession = VideoStabilizationMode.off;
