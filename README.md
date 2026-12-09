@@ -173,22 +173,25 @@ reconfigured it right after for stabilization.
    `Camera2Interop.Extender` (new `videoStabilizationMode` constructor
    argument), so the session is created with it. Before, `camera` applied it
    after binding with `Camera2CameraControl.addCaptureRequestOptions`, and
-   Samsung/Qualcomm HALs reconfigure the session for that key. The builder value
-   is the last mode requested for that camera, else ON, else OFF.
-   `setVideoStabilizationMode` only pushes through `Camera2CameraControl` when
-   the camera runs something else. In CameraX 1.6.2 those options merge last
-   with `ALWAYS_OVERRIDE` and live per camera across rebinds, so the plugin
-   remembers what it pushed per camera. CocoCut's four levels end where they
-   did: off → OFF; standard, cinematic and cinematic extended → ON (the plugin
-   only maps OFF and ON).
-3. The supported stabilization modes are read once per camera, reusing the
+   Samsung/Qualcomm HALs reconfigure the session for that key.
+3. **Stabilization never changes on a running session.** The app sets
+   `videoStabilizationForNextSession` on the platform instance before creating
+   the camera; the builders get that mode or its best supported fallback (OFF
+   is always 0, the others fall back level3 → level2 → level1 → OFF; nothing
+   set means level1). `setVideoStabilizationMode` checks the mode and stores
+   it there for the next session; it never calls
+   `Camera2CameraControl.addCaptureRequestOptions`. Pushing a different mode
+   restarts the CameraX session, and on a Pixel 8 Pro that restart left the
+   camera stuck initializing or failing to close. To change stabilization,
+   create the camera again. CocoCut's four levels end as: off → OFF; standard,
+   cinematic and cinematic extended → ON (the plugin only maps OFF and ON).
+4. The supported stabilization modes are read once per camera, reusing the
    `Camera2CameraInfo` from `availableCameras` (`camera` asks for them twice
    per `setVideoStabilizationMode`), and ImageCapture's
    `getDefaultDisplayRotation` call at start-up went with it.
 
-What still pays: the first camera of a process for someone who picked "off"
-is built with ON and switched once, as before. `setDescriptionWhileRecording`
-carries the old camera's builder value to the new one. The Pigeon outputs were
+`setDescriptionWhileRecording` carries the old camera's builder value to the
+new one. The Pigeon outputs were
 edited by hand; regenerating outside flutter/packages reformats ~8k lines.
 
 **Upstream status:** `main` still has the shutter behaviour. flutter/flutter#143049
@@ -206,7 +209,8 @@ lifetime crash is ours to keep until it is reported upstream.
    releases, so expect conflicts; resolve them keeping the behaviour described
    above rather than dropping a commit. For `616afa0`, re-add the
    `videoStabilizationMode` arguments in `pigeons/camerax_library.dart` and run
-   `dart run pigeon --input pigeons/camerax_library.dart`.
+   `dart run pigeon --input pigeons/camerax_library.dart`. Keep
+   `videoStabilizationForNextSession` and the no-push rule.
 3. Bump `ref:` to the new commit in `Flutter/flutter_cococut/pubspec.yaml` and
    `Flutter/flutter_cococut-mock/pubspec.yaml`, then `flutter pub get` and check
    the new `resolved-ref` in `pubspec.lock`.

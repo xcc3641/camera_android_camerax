@@ -4319,7 +4319,7 @@ void main() {
     verify(mockCameraControl.setZoomRatio(zoomRatio));
   });
 
-  test('setVideoStabilizationMode sets mode expected', () async {
+  test('setVideoStabilizationMode never changes the running session', () async {
     final camera = AndroidCameraCameraX();
     const cameraId = 98;
     final mockCameraControl = MockCameraControl();
@@ -4332,23 +4332,8 @@ void main() {
     camera.cameraControl = mockCameraControl;
     camera.cameraInfo = mockCameraInfo;
 
-    // Tell plugin to create detached Camera2CameraControl and
-    // CaptureRequestOptions instances for testing.
-    final controlVideoStabilizationModeKey = CaptureRequestKey.pigeon_detached();
     PigeonOverrides.camera2CameraControl_from = ({required CameraControl cameraControl}) =>
-        cameraControl == mockCameraControl
-        ? mockCamera2CameraControl
-        : Camera2CameraControl.pigeon_detached();
-    PigeonOverrides
-        .captureRequestOptions_new = ({required Map<CaptureRequestKey, Object?> options}) {
-      final mockCaptureRequestOptions = MockCaptureRequestOptions();
-      options.forEach((CaptureRequestKey key, Object? value) {
-        when(mockCaptureRequestOptions.getCaptureRequestOption(key)).thenAnswer((_) async => value);
-      });
-      return mockCaptureRequestOptions;
-    };
-    PigeonOverrides.captureRequest_controlVideoStabilizationMode = controlVideoStabilizationModeKey;
-
+        mockCamera2CameraControl;
     PigeonOverrides.camera2CameraInfo_from = ({required dynamic cameraInfo}) {
       when(
         mockCamera2CameraInfo.getCameraCharacteristic(any),
@@ -4358,29 +4343,13 @@ void main() {
     PigeonOverrides.cameraCharacteristics_controlAvailableVideoStabilizationModes =
         MockCameraCharacteristicsKey();
 
-    // Test off.
     await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.off);
+    expect(camera.videoStabilizationForNextSession, VideoStabilizationMode.off);
 
-    VerificationResult verificationResult = verify(
-      mockCamera2CameraControl.addCaptureRequestOptions(captureAny),
-    );
-    var capturedCaptureRequestOptions = verificationResult.captured.single as CaptureRequestOptions;
-    expect(
-      await capturedCaptureRequestOptions.getCaptureRequestOption(controlVideoStabilizationModeKey),
-      equals(0),
-    );
-
-    clearInteractions(mockCamera2CameraControl);
-
-    // Test level1.
     await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.level1);
+    expect(camera.videoStabilizationForNextSession, VideoStabilizationMode.level1);
 
-    verificationResult = verify(mockCamera2CameraControl.addCaptureRequestOptions(captureAny));
-    capturedCaptureRequestOptions = verificationResult.captured.single as CaptureRequestOptions;
-    expect(
-      await capturedCaptureRequestOptions.getCaptureRequestOption(controlVideoStabilizationModeKey),
-      equals(1),
-    );
+    verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
   });
 
   group('video stabilization built into the session', () {
@@ -4400,19 +4369,6 @@ void main() {
     Future<void> openCamera() async {
       final int id = await camera.createCamera(testCameraDescription, ResolutionPreset.high);
       await camera.initializeCamera(id);
-    }
-
-    Future<List<int>> pushedModes() async {
-      final List<Object?> captured = verify(
-        mockCamera2CameraControl.addCaptureRequestOptions(captureAny),
-      ).captured;
-      return <int>[
-        for (final Object? options in captured)
-          (await (options! as CaptureRequestOptions).getCaptureRequestOption(
-                PigeonOverrides.captureRequest_controlVideoStabilizationMode!,
-              ))!
-              as int,
-      ];
     }
 
     setUp(() async {
@@ -4484,13 +4440,42 @@ void main() {
       await camera.availableCameras();
     });
 
-    test('defaults to ON and does not push it again after binding', () async {
+    test('defaults to ON when nothing was asked for', () async {
       await openCamera();
       await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.level1);
 
       expect(previewModes, <int?>[1]);
       expect(videoCaptureModes, <int?>[1]);
       verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
+    });
+
+    test('builds the session with the mode set before creating the camera', () async {
+      final expected = <VideoStabilizationMode, int>{
+        VideoStabilizationMode.off: 0,
+        VideoStabilizationMode.level1: 1,
+        // Unsupported levels fall back to the best supported one.
+        VideoStabilizationMode.level2: 1,
+        VideoStabilizationMode.level3: 1,
+      };
+      for (final VideoStabilizationMode mode in expected.keys) {
+        camera.videoStabilizationForNextSession = mode;
+        await openCamera();
+      }
+
+      expect(previewModes, expected.values.toList());
+      expect(videoCaptureModes, expected.values.toList());
+      verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
+    });
+
+    test('builds OFF even when the supported modes cannot be read', () async {
+      when(mockCamera2CameraInfo.getCameraCharacteristic(any)).thenThrow(Exception('no'));
+      camera.videoStabilizationForNextSession = VideoStabilizationMode.off;
+      await openCamera();
+      camera.videoStabilizationForNextSession = VideoStabilizationMode.level1;
+      await openCamera();
+
+      expect(previewModes, <int?>[0, null]);
+      expect(videoCaptureModes, <int?>[0, null]);
     });
 
     test('reads the supported modes once per camera', () async {
@@ -4503,34 +4488,19 @@ void main() {
       verify(mockCamera2CameraInfo.getCameraCharacteristic(any)).called(1);
     });
 
-    test('pushes a different mode once, then builds the next session with it', () async {
+    test('a different mode on a running session waits for the next session', () async {
       await openCamera();
-      await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.off);
-      expect(await pushedModes(), <int>[0]);
-
       await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.off);
       verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
+      expect(previewModes, <int?>[1]);
 
       await openCamera();
       await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.off);
-      expect(previewModes, <int?>[1, 0]);
-      expect(videoCaptureModes, <int?>[1, 0]);
-      verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
-    });
-
-    test('compares against what the camera control holds, not just the build', () async {
-      await openCamera();
-      await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.off);
-      expect(await pushedModes(), <int>[0]);
-
-      await openCamera();
       await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.level1);
-      expect(await pushedModes(), <int>[1]);
-
-      // Built with ON and the control holds ON: nothing to push.
       await openCamera();
-      await camera.setVideoStabilizationMode(cameraId, VideoStabilizationMode.level1);
+
       expect(previewModes, <int?>[1, 0, 1]);
+      expect(videoCaptureModes, <int?>[1, 0, 1]);
       verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
     });
   });

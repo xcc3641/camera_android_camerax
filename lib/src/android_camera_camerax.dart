@@ -296,18 +296,12 @@ class AndroidCameraCameraX extends CameraPlatform {
   final Map<String, Map<VideoStabilizationMode, int>> _stabilizationModesByCamera =
       <String, Map<VideoStabilizationMode, int>>{};
 
-  /// The last `CONTROL_VIDEO_STABILIZATION_MODE` requested per camera name,
-  /// built into that camera's next session.
-  final Map<String, int> _requestedStabilizationByCamera = <String, int>{};
-
-  /// The `CONTROL_VIDEO_STABILIZATION_MODE` pushed through
-  /// [Camera2CameraControl] per camera name. CameraX keeps those options per
-  /// camera across rebinds and lets them override the use case builders.
-  final Map<String, int> _pushedStabilizationByCamera = <String, int>{};
-
-  /// The `CONTROL_VIDEO_STABILIZATION_MODE` set on the builders of the current
-  /// [preview] and [videoCapture], if any.
-  int? _sessionStabilizationControlMode;
+  /// CocoCut patch: the stabilization the next [createCameraWithSettings]
+  /// builds its session with, falling back to the best mode that camera
+  /// supports. Set it before creating the camera; `null` means
+  /// [VideoStabilizationMode.level1]. [setVideoStabilizationMode] only updates
+  /// it — the mode of a running session never changes.
+  VideoStabilizationMode? videoStabilizationForNextSession;
 
   /// The preset resolution selector for the camera.
   ResolutionSelector? _presetResolutionSelector;
@@ -442,9 +436,10 @@ class AndroidCameraCameraX extends CameraPlatform {
     unawaited(processCameraProvider!.unbindAll());
 
     // CocoCut patch: stabilization goes on the Preview and VideoCapture
-    // builders so the session is created with it. Changing it afterwards via
-    // Camera2CameraControl makes Samsung/Qualcomm HALs reconfigure the session.
-    _sessionStabilizationControlMode = await _sessionStabilizationFor(
+    // builders so the session is created with it. Changing it on a running
+    // session restarts it (Samsung/Qualcomm reconfigure; on Pixel the restart
+    // could hang the camera), so it is never changed afterwards.
+    final int? sessionStabilization = await _sessionStabilizationFor(
       cameraDescription.name,
       chosenCameraInfo,
     );
@@ -453,7 +448,7 @@ class AndroidCameraCameraX extends CameraPlatform {
     preview = Preview(
       resolutionSelector: _presetResolutionSelector,
       targetFpsRange: _targetFpsRange,
-      videoStabilizationMode: _sessionStabilizationControlMode,
+      videoStabilizationMode: sessionStabilization,
     );
     _flutterSurfaceTextureId = await preview!.setSurfaceProvider(systemServicesManager);
 
@@ -469,7 +464,7 @@ class AndroidCameraCameraX extends CameraPlatform {
     videoCapture = VideoCapture.withOutput(
       videoOutput: recorder!,
       targetFpsRange: _targetFpsRange,
-      videoStabilizationMode: _sessionStabilizationControlMode,
+      videoStabilizationMode: sessionStabilization,
     );
 
     // Retrieve info required for correcting the rotation of the camera preview
@@ -947,47 +942,33 @@ class AndroidCameraCameraX extends CameraPlatform {
       throw ArgumentError('Unavailable video stabilization mode.', 'mode');
     }
 
-    // CocoCut patch: the session was usually built with this mode already
-    // (see createCameraWithSettings); pushing it again would only make the HAL
-    // reconfigure. Push only when what the camera runs differs.
-    final String? cameraName = _cameraName;
-    if (cameraName != null) {
-      _requestedStabilizationByCamera[cameraName] = controlMode;
-    }
-    final int? appliedMode =
-        _pushedStabilizationByCamera[cameraName] ?? _sessionStabilizationControlMode;
-    if (appliedMode == controlMode) {
-      return;
-    }
-
-    final captureRequestOptions = CaptureRequestOptions(
-      options: <CaptureRequestKey, Object?>{
-        CaptureRequest.controlVideoStabilizationMode: controlMode,
-      },
-    );
-
-    final camera2Control = Camera2CameraControl.from(cameraControl: cameraControl);
-    await camera2Control.addCaptureRequestOptions(captureRequestOptions);
-    if (cameraName != null) {
-      _pushedStabilizationByCamera[cameraName] = controlMode;
-    }
+    // CocoCut patch: never change CONTROL_VIDEO_STABILIZATION_MODE on the
+    // running session (see createCameraWithSettings); the mode takes effect
+    // when the camera is created again.
+    videoStabilizationForNextSession = mode;
   }
 
   /// The `CONTROL_VIDEO_STABILIZATION_MODE` to build a session for
-  /// [cameraName] with: the last one requested for that camera, else ON, else
-  /// OFF, else none when the characteristics cannot be read.
+  /// [cameraName] with: [videoStabilizationForNextSession] or its best
+  /// supported fallback. OFF is always valid; the others give none when the
+  /// characteristics cannot be read.
   Future<int?> _sessionStabilizationFor(String cameraName, CameraInfo? cameraInfo) async {
+    VideoStabilizationMode? mode =
+        videoStabilizationForNextSession ?? VideoStabilizationMode.level1;
+    if (mode == VideoStabilizationMode.off) {
+      return 0;
+    }
     final Map<VideoStabilizationMode, int> modes;
     try {
       modes = await _stabilizationModesFor(cameraName, cameraInfo);
     } catch (_) {
-      // Never fail opening the camera over this; setVideoStabilizationMode
-      // falls back to pushing the mode after binding.
+      // Never fail opening the camera over this.
       return null;
     }
-    return _requestedStabilizationByCamera[cameraName] ??
-        modes[VideoStabilizationMode.level1] ??
-        modes[VideoStabilizationMode.off];
+    while (mode != null && !modes.containsKey(mode)) {
+      mode = CameraPlatform.getFallbackVideoStabilizationMode(mode);
+    }
+    return mode == null ? null : modes[mode];
   }
 
   /// Gets a map of video stabilization control modes that are supported for the
