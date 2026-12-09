@@ -1635,6 +1635,15 @@ class MockPreview extends _i1.Mock implements _i2.Preview {
           as _i5.Future<bool>);
 
   @override
+  _i5.Future<bool> hasStreamedFrame() =>
+      (super.noSuchMethod(
+            Invocation.method(#hasStreamedFrame, []),
+            returnValue: _i5.Future<bool>.value(false),
+            returnValueForMissingStub: _i5.Future<bool>.value(false),
+          )
+          as _i5.Future<bool>);
+
+  @override
   _i2.Preview pigeon_copy() =>
       (super.noSuchMethod(
             Invocation.method(#pigeon_copy, []),

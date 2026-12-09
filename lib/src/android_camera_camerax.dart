@@ -574,6 +574,24 @@ class AndroidCameraCameraX extends CameraPlatform {
     );
   }
 
+  /// CocoCut patch: whether camera [cameraId]'s session has completed a frame.
+  ///
+  /// The plugin drives one camera at a time, so a camera a later
+  /// [createCameraWithSettings] replaced never streams again and reads false.
+  Future<bool> hasStreamedFrame(int cameraId) async {
+    final Preview? current = preview;
+    if (current == null || !_ownsCamera(cameraId)) return false;
+    return current.hasStreamedFrame();
+  }
+
+  bool _ownsCamera(int cameraId) {
+    try {
+      return _flutterSurfaceTextureId == cameraId;
+    } on Error {
+      return false;
+    }
+  }
+
   /// Releases the resources of the accessed camera with ID [cameraId].
   @override
   Future<void> dispose(int cameraId) async {

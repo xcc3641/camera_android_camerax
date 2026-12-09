@@ -4359,6 +4359,7 @@ void main() {
     late MockCamera2CameraControl mockCamera2CameraControl;
     late List<int?> previewModes;
     late List<int?> videoCaptureModes;
+    late List<MockPreview> previews;
     const cameraId = 7;
     const testCameraDescription = CameraDescription(
       name: 'back',
@@ -4378,6 +4379,7 @@ void main() {
       mockCamera2CameraControl = MockCamera2CameraControl();
       previewModes = <int?>[];
       videoCaptureModes = <int?>[];
+      previews = <MockPreview>[];
       final mockCamera = MockCamera();
       final mockCameraInfo = MockCameraInfo();
       final mockCameraControl = MockCameraControl();
@@ -4393,6 +4395,9 @@ void main() {
             }) {
               previewModes.add(videoStabilizationMode);
               final mockPreview = MockPreview();
+              previews.add(mockPreview);
+              final int textureId = previews.length;
+              when(mockPreview.setSurfaceProvider(any)).thenAnswer((_) async => textureId);
               when(mockPreview.getResolutionInfo()).thenAnswer(
                 (_) async => ResolutionInfo.pigeon_detached(resolution: MockCameraSize()),
               );
@@ -4513,6 +4518,19 @@ void main() {
       expect(previewModes, <int?>[1, 0, 1]);
       expect(videoCaptureModes, <int?>[1, 0, 1]);
       verifyNever(mockCamera2CameraControl.addCaptureRequestOptions(any));
+    });
+
+    test('first frame is reported only for the camera still being driven', () async {
+      final int first = await camera.createCamera(testCameraDescription, ResolutionPreset.high);
+      expect(await camera.hasStreamedFrame(first), isFalse);
+
+      when(previews.last.hasStreamedFrame()).thenAnswer((_) async => true);
+      expect(await camera.hasStreamedFrame(first), isTrue);
+
+      final int second = await camera.createCamera(testCameraDescription, ResolutionPreset.high);
+      when(previews.last.hasStreamedFrame()).thenAnswer((_) async => true);
+      expect(await camera.hasStreamedFrame(first), isFalse);
+      expect(await camera.hasStreamedFrame(second), isTrue);
     });
   });
 

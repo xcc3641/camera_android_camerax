@@ -452,6 +452,10 @@ abstract class Preview extends UseCase {
   /// Returns whether or not the preview's surface producer handles correctly
   /// rotating the camera preview automatically.
   bool surfaceProducerHandlesCropAndRotation();
+
+  /// CocoCut patch: whether a capture session carrying this preview has
+  /// completed a frame yet.
+  bool hasStreamedFrame();
 }
 
 /// A use case that provides camera stream suitable for video application.

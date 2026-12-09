@@ -189,6 +189,14 @@ reconfigured it right after for stabilization.
    `Camera2CameraInfo` from `availableCameras` (`camera` asks for them twice
    per `setVideoStabilizationMode`), and ImageCapture's
    `getDefaultDisplayRotation` call at start-up went with it.
+5. **First-frame signal.** Every Preview carries a session capture callback
+   (`Camera2Interop.Extender.setSessionCaptureCallback`) that flips a flag on
+   the first completed capture; `AndroidCameraCameraX.hasStreamedFrame(id)`
+   reads it (pigeon `Preview.hasStreamedFrame`). It is false for a camera a
+   later `createCamera` replaced: the plugin keeps one `preview`, one
+   `processCameraProvider` and `dispose` unbinds everything, so two cameras
+   alive at once leave one black. CocoCut waits for this flag before calling
+   the camera ready.
 
 `setDescriptionWhileRecording` carries the old camera's builder value to the
 new one. The Pigeon outputs were

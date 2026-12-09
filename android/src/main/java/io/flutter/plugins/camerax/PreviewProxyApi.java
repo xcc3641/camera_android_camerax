@@ -4,7 +4,9 @@
 
 package io.flutter.plugins.camerax;
 
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.TotalCaptureResult;
 import android.util.Range;
 import android.view.Surface;
 import androidx.annotation.NonNull;
@@ -19,7 +21,9 @@ import androidx.camera.core.resolutionselector.ResolutionSelector;
 import io.flutter.view.TextureRegistry;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * ProxyApi implementation for {@link Preview}. This class may handle instantiating native object
@@ -29,6 +33,11 @@ import java.util.concurrent.Executors;
 class PreviewProxyApi extends PigeonApiPreview {
   // Stores the SurfaceProducer when it is used as a SurfaceProvider for a Preview.
   private final Map<Preview, TextureRegistry.SurfaceProducer> surfaceProducers = new HashMap<>();
+
+  // CocoCut patch: set by the session's first completed capture, so Dart can tell a live preview
+  // from a session that was torn down before streaming (black viewfinder).
+  private final Map<Preview, AtomicBoolean> streamedFrames =
+      java.util.Collections.synchronizedMap(new WeakHashMap<>());
 
   PreviewProxyApi(@NonNull ProxyApiRegistrar pigeonRegistrar) {
     super(pigeonRegistrar);
@@ -58,20 +67,37 @@ class PreviewProxyApi extends PigeonApiPreview {
       builder.setResolutionSelector(resolutionSelector);
     }
 
-    if (targetFpsRange != null || videoStabilizationMode != null) {
-      final Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
-      if (targetFpsRange != null) {
-        extender.setCaptureRequestOption(
-            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
-      }
-      // CocoCut patch: in the session from the start, so no later request change reconfigures it.
-      if (videoStabilizationMode != null) {
-        extender.setCaptureRequestOption(
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, videoStabilizationMode.intValue());
-      }
+    final Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
+    final AtomicBoolean streamed = new AtomicBoolean(false);
+    extender.setSessionCaptureCallback(
+        new CameraCaptureSession.CaptureCallback() {
+          @Override
+          public void onCaptureCompleted(
+              @NonNull CameraCaptureSession session,
+              @NonNull CaptureRequest request,
+              @NonNull TotalCaptureResult result) {
+            streamed.set(true);
+          }
+        });
+    if (targetFpsRange != null) {
+      extender.setCaptureRequestOption(
+          CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, (Range<Integer>) targetFpsRange);
+    }
+    // CocoCut patch: in the session from the start, so no later request change reconfigures it.
+    if (videoStabilizationMode != null) {
+      extender.setCaptureRequestOption(
+          CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, videoStabilizationMode.intValue());
     }
 
-    return builder.build();
+    final Preview preview = builder.build();
+    streamedFrames.put(preview, streamed);
+    return preview;
+  }
+
+  @Override
+  public boolean hasStreamedFrame(@NonNull Preview pigeonInstance) {
+    final AtomicBoolean streamed = streamedFrames.get(pigeonInstance);
+    return streamed != null && streamed.get();
   }
 
   @Override

@@ -3471,6 +3471,11 @@ abstract class PigeonApiPreview(open val pigeonRegistrar: CameraXLibraryPigeonPr
       pigeon_instance: androidx.camera.core.Preview
   ): Boolean
 
+  /**
+   * CocoCut patch: whether a capture session carrying this preview has completed a frame yet.
+   */
+  abstract fun hasStreamedFrame(pigeon_instance: androidx.camera.core.Preview): Boolean
+
   companion object {
     @Suppress("LocalVariableName")
     fun setUpMessageHandlers(binaryMessenger: BinaryMessenger, api: PigeonApiPreview?) {
@@ -3614,6 +3619,28 @@ abstract class PigeonApiPreview(open val pigeonRegistrar: CameraXLibraryPigeonPr
             val wrapped: List<Any?> =
                 try {
                   listOf(api.surfaceProducerHandlesCropAndRotation(pigeon_instanceArg))
+                } catch (exception: Throwable) {
+                  CameraXLibraryPigeonUtils.wrapError(exception)
+                }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel =
+            BasicMessageChannel<Any?>(
+                binaryMessenger,
+                "dev.flutter.pigeon.camera_android_camerax.Preview.hasStreamedFrame",
+                codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pigeon_instanceArg = args[0] as androidx.camera.core.Preview
+            val wrapped: List<Any?> =
+                try {
+                  listOf(api.hasStreamedFrame(pigeon_instanceArg))
                 } catch (exception: Throwable) {
                   CameraXLibraryPigeonUtils.wrapError(exception)
                 }
